@@ -42,6 +42,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
@@ -92,11 +93,19 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 .sync .punto { width: 8px; height: 8px; }
 .banner {
-  max-width: 1200px; margin: 6px auto 0; padding: 10px 14px;
+  max-width: 1200px; width: calc(100% - 40px); margin: 6px auto 0; padding: 10px 14px;
   border-radius: 10px; font-size: 14px;
   background: var(--accent-wash); border: 1px solid var(--border);
 }
 .banner a { margin-left: 6px; font-weight: 600; }
+.banner.conectar { background: var(--surface); border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; margin-top: 10px; }
+.banner .fila { margin-top: 8px; }
+.banner .fila input[type=password] { max-width: 280px; }
+.campos-config { display: grid; gap: 8px; margin-top: 8px; }
+.campos-config label { display: grid; gap: 3px; font-size: 12.5px; color: var(--ink-2); font-weight: 550; }
+.campos-config input { font: inherit; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--ink); min-height: 38px; }
+#bloqueConfig summary { cursor: pointer; font-weight: 600; color: var(--accent); margin: 8px 0; }
+#estadoConexion { font-weight: 550; }
 
 main { max-width: 1240px; margin: 0 auto; padding: 10px 20px 20px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 main > * { min-width: 0; }
@@ -295,6 +304,7 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 }
 @media (max-width: 700px) {
   .top { padding: 16px 14px 6px; }
+  .banner { width: calc(100% - 24px); }
   .top h1 { font-size: 20px; }
   .top .sub { display: none; }
   main { padding: 8px 12px 16px; gap: 14px; }

@@ -14,6 +14,7 @@ const CONFIG = {
   branch: 'main',
   archivoRegistro: 'datos/registro.csv',
   archivoPlan: 'datos/plan.json',
+  archivoLlave: 'datos/llave.json',
 };
 // Si la página se sirve desde GitHub Pages, deduce el repositorio de la URL.
 if (location.hostname.endsWith('.github.io')) {
@@ -70,7 +71,9 @@ const state = {
   ejSel: null,
   metrica: 'volumen',
   sucio: false,
-  sha: { registro: null, plan: null },
+  sha: { registro: null, plan: null, llave: null },
+  llave: null,
+  llaveCargada: false,
   remoto: { registro: null, plan: null },
   mensaje: '',
   charts: {},
@@ -351,9 +354,9 @@ function csvARegistros(texto) {
 /* ---------- GitHub (guardar y leer) ---------- */
 const token = () => localStorage.getItem(LS.token) || '';
 const API = () => `https://api.github.com/repos/${CONFIG.owner}/${CONFIG.repo}/contents/`;
-function cabeceras(conToken = true) {
+function cabeceras(tok = token()) {
   const h = { Accept: 'application/vnd.github+json' };
-  if (conToken && token()) h.Authorization = `Bearer ${token()}`;
+  if (tok) h.Authorization = `Bearer ${tok}`;
   return h;
 }
 function textoAB64(t) {
@@ -369,7 +372,7 @@ function b64ATexto(b) {
 async function leerArchivo(ruta) {
   const url = `${API()}${ruta}?ref=${encodeURIComponent(CONFIG.branch)}`;
   let r = await fetch(url, { headers: cabeceras(), cache: 'no-store' });
-  if ((r.status === 401 || r.status === 403) && token()) r = await fetch(url, { headers: cabeceras(false), cache: 'no-store' });
+  if ((r.status === 401 || r.status === 403) && token()) r = await fetch(url, { headers: cabeceras(''), cache: 'no-store' });
   if (r.status === 404) return { texto: null, sha: null };
   if (!r.ok) {
     // Plan B: la copia publicada junto a la página.
@@ -380,12 +383,12 @@ async function leerArchivo(ruta) {
   const j = await r.json();
   return { texto: b64ATexto(j.content || ''), sha: j.sha };
 }
-async function escribirArchivo(ruta, texto, sha, mensaje) {
+async function escribirArchivo(ruta, texto, sha, mensaje, tok = token()) {
   const body = { message: mensaje, content: textoAB64(texto), branch: CONFIG.branch };
   if (sha) body.sha = sha;
   const r = await fetch(API() + ruta, {
     method: 'PUT',
-    headers: { ...cabeceras(), 'Content-Type': 'application/json' },
+    headers: { ...cabeceras(tok), 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
   if (!r.ok) {
@@ -407,7 +410,15 @@ async function sincronizar() {
   if (state.demo) { setSync('demo'); return; }
   setSync('cargando');
   try {
-    const [reg, plan] = await Promise.all([leerArchivo(CONFIG.archivoRegistro), leerArchivo(CONFIG.archivoPlan)]);
+    const [reg, plan, llave] = await Promise.all([
+      leerArchivo(CONFIG.archivoRegistro),
+      leerArchivo(CONFIG.archivoPlan),
+      leerArchivo(CONFIG.archivoLlave).catch(() => ({ texto: null, sha: null })),
+    ]);
+    state.sha.llave = llave.sha;
+    try { state.llave = llave.texto ? JSON.parse(llave.texto) : null; } catch { state.llave = null; }
+    state.llaveCargada = true;
+    renderConexion();
     state.sha.registro = reg.sha;
     state.sha.plan = plan.sha;
     state.remoto.registro = reg.texto;
@@ -904,7 +915,7 @@ function guardarDia() {
   aplicarCambios(msg);
   $('#msgGuardar').textContent = state.demo
     ? 'Guardado solo en esta vista (modo ejemplo).'
-    : token() ? 'Guardado ✓ Subiendo a GitHub…' : 'Guardado en este dispositivo. Conecta GitHub en ⚙ Ajustes para verlo en todos lados.';
+    : token() ? 'Guardado ✓ Subiendo a GitHub…' : 'Guardado solo en este dispositivo. Conéctalo arriba (🔒) para verlo en todos lados.';
 }
 function aplicarCambios(mensaje) {
   analizar();
@@ -929,12 +940,9 @@ function confirmarSalida() {
 
 /* ---------- Ajustes ---------- */
 function abrirAjustes() {
-  $('#inpToken').value = '';
-  $('#inpToken').placeholder = token() ? 'Token guardado ✓ (pega uno nuevo para cambiarlo)' : 'github_pat_…';
-  $('#estadoToken').textContent = state.demo
-    ? 'En modo ejemplo no se guarda nada.'
-    : token() ? `Conectado a ${CONFIG.owner}/${CONFIG.repo}.` : `Sin conectar. Los datos se guardan solo en este dispositivo.`;
-  if (state.syncTipo === 'error' && state.syncDetalle) $('#estadoToken').textContent = state.syncDetalle;
+  ['#inpToken', '#inpClave', '#inpClave2', '#inpClaveDesb'].forEach(sel => { $(sel).value = ''; });
+  renderConexion();
+  $('#estadoToken').textContent = state.syncTipo === 'error' && state.syncDetalle ? state.syncDetalle : '';
   $('#msgExcel').textContent = '';
   $('#msgPlan').textContent = '';
   renderEditorPlan();
@@ -983,26 +991,126 @@ function guardarPlan(plan, aviso) {
   $('#msgPlan').textContent = aviso;
   encolarSubida();
 }
-async function conectarToken() {
-  const v = $('#inpToken').value.trim();
-  if (!v) { $('#estadoToken').textContent = 'Pega el token primero.'; return; }
-  if (state.demo) { $('#estadoToken').textContent = 'En modo ejemplo no se guarda nada. Abre la página sin "?demo".'; return; }
-  $('#estadoToken').textContent = 'Probando…';
+/* ---------- Conexión universal: token cifrado con tu clave ---------- */
+// El token se guarda cifrado (PBKDF2 + AES-GCM) en datos/llave.json.
+// En un dispositivo nuevo basta con escribir la clave una vez.
+const ITER_CLAVE = 600000;
+const aB64 = buf => { const u = new Uint8Array(buf); let t = ''; for (let i = 0; i < u.length; i++) t += String.fromCharCode(u[i]); return btoa(t); };
+const deB64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+async function derivarLlave(clave, salt, iter) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(clave), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function cifrarToken(tok, clave) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const k = await derivarLlave(clave, salt, ITER_CLAVE);
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, new TextEncoder().encode(tok));
+  return { v: 1, kdf: 'PBKDF2-SHA256', iter: ITER_CLAVE, cifrado: 'AES-GCM-256', salt: aB64(salt), iv: aB64(iv), ct: aB64(ct) };
+}
+async function descifrarToken(obj, clave) {
+  const k = await derivarLlave(clave, deB64(obj.salt), obj.iter || ITER_CLAVE);
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: deB64(obj.iv) }, k, deB64(obj.ct));
+  return new TextDecoder().decode(pt);
+}
+async function probarToken(tok) {
+  const r = await fetch(`https://api.github.com/repos/${CONFIG.owner}/${CONFIG.repo}`, { headers: cabeceras(tok), cache: 'no-store' });
+  return r.status;
+}
+
+// Primera vez (o cambiar token / clave): guarda el token cifrado en el repo.
+async function configurarConexion() {
+  const msg = t => { $('#estadoToken').textContent = t; };
+  if (state.demo) return msg('En modo ejemplo no se guarda nada. Abre la página sin "?demo".');
+  const tok = $('#inpToken').value.trim() || token();
+  const c1 = $('#inpClave').value, c2 = $('#inpClave2').value;
+  if (!tok) return msg('Pega el token primero.');
+  if (c1.length < 8) return msg('La clave debe tener al menos 8 caracteres.');
+  if (c1 !== c2) return msg('Las dos claves no coinciden.');
+  msg('Probando el token…');
   try {
-    const r = await fetch(`https://api.github.com/repos/${CONFIG.owner}/${CONFIG.repo}`, { headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${v}` }, cache: 'no-store' });
-    if (r.status === 401) { $('#estadoToken').textContent = 'Ese token no es válido. Revisa que lo copiaste completo.'; return; }
-    if (!r.ok) { $('#estadoToken').textContent = `El token no tiene acceso a ${CONFIG.owner}/${CONFIG.repo}. Revisa "Repository access".`; return; }
-  } catch {
-    $('#estadoToken').textContent = 'No se pudo conectar con GitHub. Revisa tu internet.';
-    return;
+    const st = await probarToken(tok);
+    if (st === 401) return msg('Ese token no es válido. Revisa que lo copiaste completo.');
+    if (st !== 200) return msg(`El token no tiene acceso a ${CONFIG.owner}/${CONFIG.repo}. Revisa "Repository access".`);
+    msg('Guardando tu llave cifrada en GitHub…');
+    const obj = await cifrarToken(tok, c1);
+    const texto = JSON.stringify(obj, null, 2) + '\n';
+    try {
+      if (!state.sha.llave) state.sha.llave = (await leerArchivo(CONFIG.archivoLlave)).sha;
+      state.sha.llave = await escribirArchivo(CONFIG.archivoLlave, texto, state.sha.llave, 'Guardar llave cifrada', tok);
+    } catch (e) {
+      if (e.status !== 409 && e.status !== 422) throw e;
+      const rem = await leerArchivo(CONFIG.archivoLlave);
+      state.sha.llave = await escribirArchivo(CONFIG.archivoLlave, texto, rem.sha, 'Guardar llave cifrada', tok);
+    }
+    state.llave = obj;
+    state.llaveCargada = true;
+  } catch (e) {
+    return msg(errorAmigable(e));
   }
-  localStorage.setItem(LS.token, v);
-  $('#inpToken').value = '';
-  $('#inpToken').placeholder = 'Token guardado ✓';
-  $('#estadoToken').textContent = 'Conectado ✓ Subiendo lo que tengas guardado…';
+  localStorage.setItem(LS.token, tok);
+  ['#inpToken', '#inpClave', '#inpClave2'].forEach(sel => { $(sel).value = ''; });
+  msg('Conectado ✓ Subiendo lo que tengas guardado…');
   await sincronizar();
   await state.cola;
-  $('#estadoToken').textContent = state.syncTipo === 'error' ? state.syncDetalle : `Conectado ✓ Tus datos se guardan en ${CONFIG.owner}/${CONFIG.repo}.`;
+  renderConexion();
+  msg(state.syncTipo === 'error' ? state.syncDetalle : 'Listo ✓ En tus otros dispositivos solo escribe tu clave.');
+}
+
+// Dispositivo nuevo: con la clave se recupera el token guardado.
+async function desbloquear(clave, salida) {
+  const msg = t => { if (salida) salida.textContent = t; };
+  if (state.demo) return msg('En modo ejemplo no se guarda nada.');
+  if (!clave) return msg('Escribe tu clave.');
+  msg('Comprobando…');
+  try {
+    if (!state.llave) {
+      const r = await leerArchivo(CONFIG.archivoLlave);
+      state.sha.llave = r.sha;
+      state.llave = r.texto ? JSON.parse(r.texto) : null;
+    }
+    if (!state.llave) return msg('Todavía no configuraste una clave. Hazlo en ⚙ Ajustes.');
+    let tok;
+    try { tok = await descifrarToken(state.llave, clave); } catch { return msg('Clave incorrecta.'); }
+    const st = await probarToken(tok);
+    if (st === 401) return msg('Tu token de GitHub venció. Crea uno nuevo en ⚙ Ajustes → Configurar.');
+    if (st !== 200) return msg('El token guardado ya no tiene acceso al repositorio. Configúralo de nuevo en ⚙ Ajustes.');
+    localStorage.setItem(LS.token, tok);
+  } catch (e) {
+    return msg(e.message || 'No se pudo conectar con GitHub.');
+  }
+  msg('Conectado ✓');
+  await sincronizar();
+  await state.cola;
+  renderConexion();
+}
+
+function renderConexion() {
+  const conectado = !!token();
+  const banner = $('#bannerConectar');
+  if (state.demo || conectado || !state.llaveCargada) {
+    banner.hidden = true;
+  } else if (state.llave) {
+    banner.hidden = false;
+    banner.innerHTML = `<b>🔒 Este dispositivo todavía no guarda en GitHub.</b> Escribe tu clave una sola vez y lo que registres aquí se verá en todos tus dispositivos.
+      <span class="fila"><input type="password" id="inpClaveBanner" placeholder="Tu clave" autocomplete="current-password"><button type="button" class="btn primario" data-accion="desbloquear">Conectar</button></span>
+      <span class="nota" id="msgBanner" role="status"></span>`;
+  } else {
+    banner.hidden = false;
+    banner.innerHTML = `<b>☁ Falta un paso para que tus datos se vean en todos tus dispositivos.</b> Conecta GitHub una sola vez; después, en otro celular o computadora solo escribes tu clave.
+      <span class="fila"><button type="button" class="btn primario" data-accion="configurar">Conectar GitHub</button></span>`;
+  }
+  $('#estadoConexion').textContent = state.demo
+    ? 'Modo ejemplo: no se guarda nada.'
+    : conectado
+      ? `✓ Este dispositivo guarda en ${CONFIG.owner}/${CONFIG.repo}. Tus datos se ven en todos tus dispositivos.`
+      : state.llave
+        ? 'Este dispositivo todavía no está conectado. Escribe tu clave:'
+        : 'Aún no conectas GitHub: lo que registres queda solo en este dispositivo.';
+  $('#bloqueDesbloquear').hidden = state.demo || conectado || !state.llave;
+  $('#bloqueConfig').open = !state.demo && !conectado && !state.llave;
+  $('#btnQuitarToken').hidden = !conectado;
+  $('#lblTokenOpcional').textContent = conectado ? ' (déjalo vacío para usar el actual)' : '';
 }
 
 /* ---------- Excel / CSV ---------- */
@@ -1183,11 +1291,22 @@ function conectarEventos() {
   $('#sync').onclick = abrirAjustes;
   $('[data-cerrar]').onclick = () => $('#ajustes').close();
   $('#ajustes').addEventListener('click', e => { if (e.target === $('#ajustes')) $('#ajustes').close(); });
-  $('#btnToken').onclick = conectarToken;
+  $('#btnToken').onclick = configurarConexion;
+  $('#btnDesbloquear').onclick = () => desbloquear($('#inpClaveDesb').value, $('#estadoToken'));
+  $('#inpClaveDesb').addEventListener('keydown', e => { if (e.key === 'Enter') desbloquear(e.target.value, $('#estadoToken')); });
+  $('#bannerConectar').addEventListener('click', e => {
+    const b = e.target.closest('[data-accion]');
+    if (!b) return;
+    if (b.dataset.accion === 'desbloquear') desbloquear($('#inpClaveBanner').value, $('#msgBanner'));
+    else { abrirAjustes(); $('#bloqueConfig').open = true; }
+  });
+  $('#bannerConectar').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target.id === 'inpClaveBanner') desbloquear(e.target.value, $('#msgBanner'));
+  });
   $('#btnQuitarToken').onclick = () => {
     localStorage.removeItem(LS.token);
-    $('#inpToken').placeholder = 'github_pat_…';
-    $('#estadoToken').textContent = 'Token quitado de este navegador.';
+    $('#estadoToken').textContent = 'Este dispositivo se desconectó. Tus datos siguen en GitHub.';
+    renderConexion();
     setSync(localStorage.getItem(LS.pend) === '1' ? 'local' : 'lectura');
   };
   $('#btnXlsx').onclick = descargarExcel;

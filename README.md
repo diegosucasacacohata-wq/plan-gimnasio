@@ -13,10 +13,13 @@ Página para registrar cada día **series, repeticiones y peso** de la rutina, c
 | `datos/registro.csv` | Cada sesión: `fecha, dia, ejercicio, series, repeticiones, peso_kg`. Se abre con Excel. |
 | `datos/plan.json` | La rutina de cada día (se edita desde ⚙ Ajustes → Rutina). |
 
-La página guarda primero en el navegador y luego sube los cambios a este repositorio.
-Para que pueda escribir aquí necesita un *fine-grained token* con permiso **Contents: Read and write**
-solo para este repositorio (los pasos están en ⚙ Ajustes). Desde Ajustes también se descarga un **Excel (.xlsx)**
-con las hojas *Registro*, *Resumen* y *Rutina*.
+| `datos/llave.json` | El token de GitHub **cifrado** con tu clave (PBKDF2 + AES-GCM). Sin la clave no sirve. |
+
+Los datos son **universales**: cualquier dispositivo que abra la página ve lo mismo, porque se leen de este repositorio.
+Para **guardar**, la página necesita un *fine-grained token* con permiso **Contents: Read and write** solo para este
+repositorio. Se configura **una sola vez** en ⚙ Ajustes junto con una *clave del gimnasio*; en cualquier otro celular o
+computadora solo se escribe esa clave. Desde Ajustes también se descarga un **Excel (.xlsx)** con las hojas
+*Registro*, *Resumen* y *Rutina*.
 
 ## Cómo se calcula el progreso
 
