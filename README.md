@@ -12,7 +12,6 @@ Página para registrar cada día **series, repeticiones y peso** de la rutina, c
 |---|---|
 | `datos/registro.csv` | Cada sesión: `fecha, dia, ejercicio, series, repeticiones, peso_kg`. Se abre con Excel. |
 | `datos/plan.json` | La rutina de cada día (se edita desde ⚙ Ajustes → Rutina). |
-
 | `datos/llave.json` | El token de GitHub **cifrado** con tu clave (PBKDF2 + AES-GCM). Sin la clave no sirve. |
 
 Los datos son **universales**: cualquier dispositivo que abra la página ve lo mismo, porque se leen de este repositorio.
