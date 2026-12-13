@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mi plan de gimnasio</title>
+  <meta name="description" content="Registro diario de series, repeticiones y peso, con gráficas de progreso.">
+  <meta name="theme-color" content="#257de0">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='88'>🏋️</text></svg>">
+  <link rel="stylesheet" href="estilos.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="marca">
+      <span class="logo" aria-hidden="true">🏋️</span>
+      <div>
+        <h1>Mi plan de gimnasio</h1>
+        <p class="sub">Series, repeticiones y peso de cada día — y si estás progresando</p>
+      </div>
+    </div>
+    <div class="top-acciones">
+      <button type="button" id="sync" class="sync" title="Estado del guardado">…</button>
+      <button type="button" id="btnAjustes" class="btn">⚙ Ajustes</button>
+    </div>
+  </header>
+
+  <div id="bannerDemo" class="banner" hidden>
+    <b>Modo ejemplo:</b> los datos de esta vista son inventados para mostrar cómo se ve la página. Nada se guarda.
+    <a href="./">Ir a mis datos reales →</a>
+  </div>
+
+  <main>
+    <!-- Semana -->
+    <section class="semana" aria-label="Semana">
+      <div class="semana-nav">
+        <button type="button" id="semPrev" class="btn icono" aria-label="Semana anterior">‹</button>
+        <h2 id="semTitulo">Semana</h2>
+        <button type="button" id="semNext" class="btn icono" aria-label="Semana siguiente">›</button>
+        <button type="button" id="semHoy" class="btn">Hoy</button>
+      </div>
+      <div id="dias" class="dias" role="tablist"></div>
+    </section>
+
+    <div class="grid-principal">
+      <!-- Registro del día -->
+      <section class="card" id="dia" aria-labelledby="diaTitulo">
+        <header class="card-cab">
+          <div>
+            <h2 id="diaTitulo">Día</h2>
+            <p id="diaGrupo" class="sub"></p>
+          </div>
+          <span id="diaEstado"></span>
+        </header>
+        <div id="ejercicios" class="ejercicios"></div>
+        <div class="dia-acciones">
+          <button type="button" id="btnGuardar" class="btn primario">Guardar día</button>
+          <span id="msgGuardar" class="nota" role="status"></span>
+        </div>
+      </section>
+
+      <div class="columna-der">
+        <!-- Resumen de la semana -->
+        <section class="card" aria-labelledby="resTitulo">
+          <h2 id="resTitulo">Resumen de la semana</h2>
+          <div id="resumen" class="tiles"></div>
+        </section>
+
+        <!-- Gráfica del día -->
+        <section class="card" aria-labelledby="graficaDiaTitulo">
+          <h2 id="graficaDiaTitulo">Cómo va este día</h2>
+          <p class="sub">Fuerza estimada de cada ejercicio comparada con tu primera sesión de este día (0% = punto de partida).</p>
+          <div id="leyendaDia" class="leyenda"></div>
+          <div class="chart-box" id="graficaDiaBox"><canvas id="graficaDia"></canvas></div>
+        </section>
+      </div>
+    </div>
+
+    <!-- Línea de tiempo -->
+    <section class="card" aria-labelledby="tlTitulo">
+      <header class="card-cab">
+        <div>
+          <h2 id="tlTitulo">Línea de tiempo</h2>
+          <p class="sub">Peso que usaste cada semana (kg). El color dice si progresaste respecto a la vez anterior.</p>
+        </div>
+        <div class="escala" aria-hidden="true">
+          <span>▼ Bajaste</span>
+          <i class="escala-barra"></i>
+          <span>▲ Progresas</span>
+        </div>
+      </header>
+      <div class="hm-scroll"><table id="timeline" class="hm"></table></div>
+    </section>
+
+    <!-- Progreso por ejercicio -->
+    <section class="card" id="progreso" aria-labelledby="progTitulo">
+      <h2 id="progTitulo">Todos tus ejercicios</h2>
+      <p class="sub">Peso de las últimas sesiones y tendencia de fuerza de las últimas 4 semanas. Toca uno para ver el detalle.</p>
+      <div id="multiples" class="multiples"></div>
+
+      <div class="detalle" id="detalle">
+        <header class="card-cab">
+          <div>
+            <h3 id="detTitulo">Detalle</h3>
+            <p id="detSub" class="sub"></p>
+          </div>
+          <select id="selEjercicio" aria-label="Elegir ejercicio"></select>
+        </header>
+        <div class="detalle-graficas">
+          <div>
+            <h4>Peso (kg) por sesión</h4>
+            <div class="chart-box"><canvas id="graficaPeso"></canvas></div>
+          </div>
+          <div>
+            <div class="h4-fila">
+              <h4 id="metTitulo">Volumen</h4>
+              <div class="segmentado" id="segMetrica" role="group" aria-label="Métrica">
+                <button type="button" data-m="volumen" class="activo">Volumen</button>
+                <button type="button" data-m="series">Series</button>
+                <button type="button" data-m="reps">Reps</button>
+                <button type="button" data-m="e1rm">1RM est.</button>
+              </div>
+            </div>
+            <div class="chart-box"><canvas id="graficaMetrica"></canvas></div>
+          </div>
+        </div>
+        <details class="tabla-det">
+          <summary>Ver tabla de todas las sesiones</summary>
+          <div class="tabla-scroll"><table id="tablaDet" class="tabla"></table></div>
+        </details>
+      </div>
+    </section>
+
+    <!-- Método -->
+    <section class="card metodo" aria-labelledby="metodoTitulo">
+      <h2 id="metodoTitulo">¿Cómo sé si voy bien?</h2>
+      <div class="metodo-grid">
+        <div>
+          <h3>1. Fuerza estimada (1RM)</h3>
+          <p>Con la fórmula de <b>Epley</b>: <code>1RM ≈ peso × (1 + reps ÷ 30)</code>. Sirve para comparar sesiones aunque cambies peso y repeticiones a la vez.</p>
+        </div>
+        <div>
+          <h3>2. Volumen</h3>
+          <p><code>series × reps × peso</code>. Más volumen semanal se asocia con más ganancia muscular (Schoenfeld, Ogborn y Krieger, 2017, <i>Journal of Sports Sciences</i>).</p>
+        </div>
+        <div>
+          <h3>3. Color de la sesión</h3>
+          <p>Puntaje = 70% cambio de fuerza estimada + 30% cambio de volumen, contra la última vez que hiciste ese ejercicio.</p>
+          <p class="escala-txt"><span class="pill" style="--c:#dc3c3d">▼ −5% o menos</span> <span class="pill" style="--c:#fbb315">■ 0%</span> <span class="pill" style="--c:#0aac23">▲ +5% o más</span></p>
+        </div>
+        <div>
+          <h3>4. Sugerencia (doble progresión)</h3>
+          <p>Trabaja en un rango de <b id="txtRango">8–12</b> repeticiones. Cuando llegues al tope, sube la carga entre 2% y 10% y vuelve al mínimo del rango — es la progresión que recomienda el <b>ACSM</b> (<i>Progression Models in Resistance Training for Healthy Adults</i>, 2009).</p>
+        </div>
+      </div>
+      <p class="nota">Es una guía con base en estudios, no reemplaza a un entrenador. Dormir y comer bien también cuentan.</p>
+    </section>
+  </main>
+
+  <footer class="pie">
+    <span>Tus datos se guardan en <a id="lnkCsv" href="#" target="_blank" rel="noopener">datos/registro.csv</a> de tu GitHub (se abre con Excel).</span>
+    <span><a href="?demo">Ver con datos de ejemplo</a></span>
+  </footer>
+
+  <!-- Ajustes -->
+  <dialog id="ajustes" aria-labelledby="ajTitulo">
+    <div class="dlg">
+      <header class="dlg-cab">
+        <h2 id="ajTitulo">Ajustes</h2>
+        <button type="button" class="btn icono" data-cerrar aria-label="Cerrar">✕</button>
+      </header>
+
+      <section>
+        <h3>☁ Guardar en GitHub</h3>
+        <p>Tus datos se guardan en tu repositorio para que los veas desde cualquier celular o computadora. Para que esta página pueda <b>escribir</b> ahí, necesita una llave (token). Se hace una sola vez por dispositivo:</p>
+        <ol class="pasos">
+          <li>Abre <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHub → New fine-grained token</a>.</li>
+          <li>Nombre: <code>plan-gimnasio</code>. Expiración: la que prefieras (por ejemplo 1 año).</li>
+          <li><b>Repository access</b> → <i>Only select repositories</i> → <b id="txtRepo">plan-gimnasio</b>.</li>
+          <li><b>Permissions</b> → <i>Contents</i> → <b>Read and write</b>. Genera el token y cópialo.</li>
+          <li>Pégalo aquí:</li>
+        </ol>
+        <div class="fila">
+          <input id="inpToken" type="password" placeholder="github_pat_…" autocomplete="off" spellcheck="false">
+          <button type="button" id="btnToken" class="btn primario">Conectar</button>
+          <button type="button" id="btnQuitarToken" class="btn">Desconectar</button>
+        </div>
+        <p id="estadoToken" class="nota" role="status"></p>
+        <p class="nota">El token queda guardado solo en este navegador. No lo compartas con nadie.</p>
+      </section>
+
+      <section>
+        <h3>📊 Excel</h3>
+        <div class="fila">
+          <button type="button" id="btnXlsx" class="btn">Descargar Excel (.xlsx)</button>
+          <button type="button" id="btnCsv" class="btn">Descargar CSV</button>
+          <label class="btn">Importar CSV<input type="file" id="inpCsv" accept=".csv,text/csv" hidden></label>
+        </div>
+        <p id="msgExcel" class="nota" role="status"></p>
+      </section>
+
+      <section>
+        <h3>🏋 Rutina</h3>
+        <p class="nota">Corrige nombres o agrega ejercicios. Si cambias el nombre de uno que ya registraste, su historial queda con el nombre anterior.</p>
+        <div id="editorPlan"></div>
+        <div class="fila">
+          <button type="button" id="btnPlan" class="btn primario">Guardar rutina</button>
+          <button type="button" id="btnPlanDefecto" class="btn">Volver a la rutina original</button>
+        </div>
+        <p id="msgPlan" class="nota" role="status"></p>
+      </section>
+    </div>
+  </dialog>
+</body>
+</html>
