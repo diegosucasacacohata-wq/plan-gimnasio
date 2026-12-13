@@ -7,9 +7,9 @@
   <meta name="description" content="Registro diario de series, repeticiones y peso, con gráficas de progreso.">
   <meta name="theme-color" content="#257de0">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='88'>🏋️</text></svg>">
-  <link rel="stylesheet" href="estilos.css?v=2">
+  <link rel="stylesheet" href="estilos.css?v=3">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
-  <script src="app.js?v=2" defer></script>
+  <script src="app.js?v=3" defer></script>
 </head>
 <body>
   <header class="top">
@@ -30,7 +30,6 @@
     <b>Modo ejemplo:</b> los datos de esta vista son inventados para mostrar cómo se ve la página. Nada se guarda.
     <a href="./">Ir a mis datos reales →</a>
   </div>
-  <div id="bannerConectar" class="banner conectar" hidden></div>
 
   <main>
     <!-- Semana -->
@@ -160,7 +159,7 @@
   </main>
 
   <footer class="pie">
-    <span>Tus datos se guardan en <a id="lnkCsv" href="#" target="_blank" rel="noopener">datos/registro.csv</a> de tu GitHub (se abre con Excel).</span>
+    <span>Tus datos se guardan en <a id="lnkCsv" href="#" target="_blank" rel="noopener">tu hoja de Google</a> (se puede descargar como Excel).</span>
     <span><a href="?demo">Ver con datos de ejemplo</a></span>
   </footer>
 
@@ -173,36 +172,13 @@
       </header>
 
       <section>
-        <h3>☁ Guardar en GitHub (todos tus dispositivos)</h3>
+        <h3>📗 Tu hoja de Google</h3>
         <p id="estadoConexion"></p>
-
-        <div id="bloqueDesbloquear" class="fila" hidden>
-          <input id="inpClaveDesb" type="password" placeholder="Tu clave" autocomplete="current-password">
-          <button type="button" id="btnDesbloquear" class="btn primario">Conectar</button>
+        <div class="fila">
+          <a id="lnkHoja" class="btn" href="#" target="_blank" rel="noopener" hidden>Abrir mi hoja de Google</a>
+          <button type="button" id="btnSincronizar" class="btn">Actualizar ahora</button>
         </div>
-
-        <details id="bloqueConfig">
-          <summary>Configurar por primera vez (o cambiar token / clave)</summary>
-          <p>Se hace <b>una sola vez</b>. Después, en cualquier otro celular o computadora solo escribes tu clave.</p>
-          <ol class="pasos">
-            <li>Abre <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHub → New fine-grained token</a>.</li>
-            <li>Nombre: <code>plan-gimnasio</code>. Expiración: la más larga que te deje (por ejemplo 1 año).</li>
-            <li><b>Repository access</b> → <i>Only select repositories</i> → <b id="txtRepo">plan-gimnasio</b>.</li>
-            <li><b>Permissions</b> → <i>Contents</i> → <b>Read and write</b>. Genera el token y cópialo.</li>
-            <li>Pégalo aquí y elige tu <b>clave del gimnasio</b> (mínimo 8 caracteres, que no uses en otros sitios).</li>
-          </ol>
-          <div class="campos-config">
-            <label>Token<span id="lblTokenOpcional"></span><input id="inpToken" type="password" placeholder="github_pat_…" autocomplete="off" spellcheck="false"></label>
-            <label>Clave del gimnasio<input id="inpClave" type="password" autocomplete="new-password"></label>
-            <label>Repite la clave<input id="inpClave2" type="password" autocomplete="new-password"></label>
-          </div>
-          <div class="fila">
-            <button type="button" id="btnToken" class="btn primario">Guardar y conectar</button>
-          </div>
-        </details>
-        <p id="estadoToken" class="nota" role="status"></p>
-        <div class="fila"><button type="button" id="btnQuitarToken" class="btn" hidden>Desconectar este dispositivo</button></div>
-        <p class="nota">Tu token se guarda <b>cifrado con tu clave</b> en <code>datos/llave.json</code>; sin la clave no sirve. Solo da permiso sobre este repositorio.</p>
+        <p class="nota">Si no hay internet, lo que guardas queda en el dispositivo y se sube solo cuando vuelva la conexión.</p>
       </section>
 
       <section>

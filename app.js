@@ -4,23 +4,19 @@
    Mi plan de gimnasio
    - Registro diario de series, repeticiones y peso por ejercicio.
    - Colores rojo → amarillo → verde según el progreso (Epley + volumen).
-   - Guarda en el navegador y en GitHub (datos/registro.csv, se abre con Excel).
+   - Guarda en el navegador y en tu hoja de Google (sin iniciar sesión; se descarga como Excel).
    ===================================================================== */
 
 /* ---------- Configuración ---------- */
+// Dirección de tu hoja de Google (Apps Script → Implementar → Aplicación web → URL que termina en /exec).
+// Se puede probar otra con ?hoja=URL en el link.
 const CONFIG = {
-  owner: 'diegosucasacacohata-wq',
-  repo: 'plan-gimnasio',
-  branch: 'main',
-  archivoRegistro: 'datos/registro.csv',
-  archivoPlan: 'datos/plan.json',
-  archivoLlave: 'datos/llave.json',
+  urlGoogle: '',
 };
-// Si la página se sirve desde GitHub Pages, deduce el repositorio de la URL.
-if (location.hostname.endsWith('.github.io')) {
-  CONFIG.owner = location.hostname.split('.')[0];
-  const seg = location.pathname.split('/').filter(Boolean)[0];
-  if (seg && !seg.includes('.')) CONFIG.repo = seg;
+{
+  const otra = new URLSearchParams(location.search).get('hoja');
+  if (otra && /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(otra)) CONFIG.urlGoogle = otra;
+  else if (otra && /^http:\/\/localhost(:\d+)?\//.test(otra)) CONFIG.urlGoogle = otra; // pruebas locales
 }
 
 const DIAS = [
@@ -52,10 +48,8 @@ const UMBRAL = 1;             // |puntaje| < 1 % → "Mantienes"
 const LS = {
   reg: 'gym.registros.v1',
   plan: 'gym.plan.v1',
-  pend: 'gym.pendiente',
+  cola: 'gym.cola.v1',          // cambios que faltan subir a la hoja
   planPend: 'gym.planPendiente',
-  borr: 'gym.borrados',
-  token: 'gym.token',
 };
 
 const params = new URLSearchParams(location.search);
@@ -71,11 +65,7 @@ const state = {
   ejSel: null,
   metrica: 'volumen',
   sucio: false,
-  sha: { registro: null, plan: null, llave: null },
-  llave: null,
-  llaveCargada: false,
-  remoto: { registro: null, plan: null },
-  mensaje: '',
+  urlHoja: '',
   charts: {},
   cola: Promise.resolve(),
 };
@@ -268,29 +258,50 @@ function guardarLocal() {
   localStorage.setItem(LS.reg, JSON.stringify(state.registros));
   localStorage.setItem(LS.plan, JSON.stringify(state.plan));
 }
-const borrados = () => { try { return new Set(JSON.parse(localStorage.getItem(LS.borr) || '[]')); } catch { return new Set(); } };
-function marcarBorrado(k, si) {
-  const b = borrados();
-  if (si) b.add(k); else b.delete(k);
-  localStorage.setItem(LS.borr, JSON.stringify([...b]));
+// Cola de cambios pendientes: así nada se pierde si no hay internet.
+function cola() {
+  try { const c = JSON.parse(localStorage.getItem(LS.cola)); if (c && c.poner && c.quitar) return c; } catch { /* vacía */ }
+  return { poner: {}, quitar: [] };
+}
+const guardarCola = c => localStorage.setItem(LS.cola, JSON.stringify(c));
+function hayPendientes() {
+  const c = cola();
+  return Object.keys(c.poner).length > 0 || c.quitar.length > 0 || localStorage.getItem(LS.planPend) === '1';
 }
 function upsert(r) {
   const k = clave(r);
   state.registros = state.registros.filter(x => clave(x) !== k);
   state.registros.push(r);
-  if (!state.demo) marcarBorrado(k, false);
+  if (state.demo) return;
+  const c = cola();
+  c.poner[k] = r;
+  c.quitar = c.quitar.filter(x => x !== k);
+  guardarCola(c);
 }
 function quitar(r) {
   const k = clave(r);
   state.registros = state.registros.filter(x => clave(x) !== k);
-  if (!state.demo) marcarBorrado(k, true);
+  if (state.demo) return;
+  const c = cola();
+  delete c.poner[k];
+  if (!c.quitar.includes(k)) c.quitar.push(k);
+  guardarCola(c);
 }
-function fusionar(remotos, locales) {
-  const b = borrados();
-  const m = new Map();
-  for (const r of remotos) if (!b.has(clave(r))) m.set(clave(r), r);
-  for (const r of locales) m.set(clave(r), r);
+function aplicarColaA(lista) {
+  const c = cola();
+  const m = new Map(lista.map(r => [clave(r), r]));
+  c.quitar.forEach(k => m.delete(k));
+  Object.values(c.poner).forEach(r => m.set(clave(r), r));
   return [...m.values()];
+}
+function normalizarRegistro(r) {
+  const fecha = normalizarFecha(r && r.fecha);
+  const ejercicio = String((r && r.ejercicio) || '').trim();
+  const series = Number(r && r.series), reps = Number(r && r.reps), peso = Number(r && r.peso);
+  if (!fecha || !ejercicio || !(series > 0) || !(reps > 0) || !(peso >= 0)) return null;
+  let dia = sinAcentos(r.dia || '');
+  if (!DIAS_SEMANA.includes(dia)) dia = DIAS_SEMANA[deISO(fecha).getDay()];
+  return { fecha, dia, ejercicio, series, reps, peso };
 }
 
 /* ---------- CSV (se abre con Excel) ---------- */
@@ -351,90 +362,45 @@ function csvARegistros(texto) {
   return out;
 }
 
-/* ---------- GitHub (guardar y leer) ---------- */
-const token = () => localStorage.getItem(LS.token) || '';
-const API = () => `https://api.github.com/repos/${CONFIG.owner}/${CONFIG.repo}/contents/`;
-function cabeceras(tok = token()) {
-  const h = { Accept: 'application/vnd.github+json' };
-  if (tok) h.Authorization = `Bearer ${tok}`;
-  return h;
-}
-function textoAB64(t) {
-  const bytes = new TextEncoder().encode(t);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
-function b64ATexto(b) {
-  const bin = atob(String(b).replace(/\s/g, ''));
-  return new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)));
-}
-async function leerArchivo(ruta) {
-  const url = `${API()}${ruta}?ref=${encodeURIComponent(CONFIG.branch)}`;
-  let r = await fetch(url, { headers: cabeceras(), cache: 'no-store' });
-  if ((r.status === 401 || r.status === 403) && token()) r = await fetch(url, { headers: cabeceras(''), cache: 'no-store' });
-  if (r.status === 404) return { texto: null, sha: null };
-  if (!r.ok) {
-    // Plan B: la copia publicada junto a la página.
-    const r2 = await fetch(`${ruta}?t=${Date.now()}`, { cache: 'no-store' });
-    if (r2.ok) return { texto: await r2.text(), sha: undefined };
-    throw new Error(`GitHub respondió ${r.status}`);
-  }
+/* ---------- Hoja de Google (leer y guardar, sin iniciar sesión) ---------- */
+async function leerGoogle() {
+  const sep = CONFIG.urlGoogle.includes('?') ? '&' : '?';
+  const r = await fetch(`${CONFIG.urlGoogle}${sep}t=${Date.now()}`, { cache: 'no-store' });
+  if (!r.ok) throw new Error(`La hoja respondió ${r.status}`);
   const j = await r.json();
-  return { texto: b64ATexto(j.content || ''), sha: j.sha };
+  if (!j.ok) throw new Error(j.error || 'La hoja respondió con un error');
+  return j;
 }
-async function escribirArchivo(ruta, texto, sha, mensaje, tok = token()) {
-  const body = { message: mensaje, content: textoAB64(texto), branch: CONFIG.branch };
-  if (sha) body.sha = sha;
-  const r = await fetch(API() + ruta, {
-    method: 'PUT',
-    headers: { ...cabeceras(tok), 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!r.ok) {
-    let msg = `GitHub respondió ${r.status}`;
-    try { msg += `: ${(await r.json()).message}`; } catch { /* sin cuerpo */ }
-    const e = new Error(msg);
-    e.status = r.status;
-    throw e;
-  }
-  return (await r.json()).content.sha;
+async function enviarGoogle(datos) {
+  // text/plain evita el "preflight" de CORS, que Apps Script no responde.
+  const r = await fetch(CONFIG.urlGoogle, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(datos) });
+  if (!r.ok) throw new Error(`La hoja respondió ${r.status}`);
+  const j = await r.json();
+  if (!j.ok) throw new Error(j.error || 'La hoja respondió con un error');
+  return j;
 }
 function errorAmigable(e) {
-  if (e.status === 401) return 'El token no es válido o ya venció. Crea uno nuevo en ⚙ Ajustes.';
-  if (e.status === 403 || e.status === 404) return 'El token no tiene permiso de escritura en este repositorio (Contents: Read and write).';
-  return e.message || 'No se pudo conectar con GitHub.';
+  if (e instanceof TypeError) return 'No se pudo conectar con tu hoja de Google (¿sin internet?). Lo guardado queda en este dispositivo y se sube después.';
+  return e.message || 'No se pudo conectar con tu hoja de Google.';
 }
 
 async function sincronizar() {
   if (state.demo) { setSync('demo'); return; }
+  if (!CONFIG.urlGoogle) { setSync('sinHoja'); return; }
   setSync('cargando');
   try {
-    const [reg, plan, llave] = await Promise.all([
-      leerArchivo(CONFIG.archivoRegistro),
-      leerArchivo(CONFIG.archivoPlan),
-      leerArchivo(CONFIG.archivoLlave).catch(() => ({ texto: null, sha: null })),
-    ]);
-    state.sha.llave = llave.sha;
-    try { state.llave = llave.texto ? JSON.parse(llave.texto) : null; } catch { state.llave = null; }
-    state.llaveCargada = true;
-    renderConexion();
-    state.sha.registro = reg.sha;
-    state.sha.plan = plan.sha;
-    state.remoto.registro = reg.texto;
-    state.remoto.plan = plan.texto;
-    const remotos = reg.texto ? csvARegistros(reg.texto) : [];
-    state.registros = localStorage.getItem(LS.pend) === '1' ? fusionar(remotos, state.registros) : remotos;
-    if (plan.texto && localStorage.getItem(LS.planPend) !== '1') {
-      try { state.plan = normalizarPlan(JSON.parse(plan.texto)); } catch { /* plan inválido: se queda el local */ }
-    }
+    const j = await leerGoogle();
+    state.urlHoja = j.hoja || '';
+    state.registros = aplicarColaA((j.registros || []).map(normalizarRegistro).filter(Boolean));
+    if (j.plan && localStorage.getItem(LS.planPend) !== '1') state.plan = normalizarPlan(j.plan);
     analizar();
     guardarLocal();
     render({ conservarDia: state.sucio });
+    renderConexion();
     encolarSubida();
   } catch (e) {
     console.warn(e);
-    setSync(localStorage.getItem(LS.pend) === '1' ? 'local' : 'error', e.message);
+    setSync('error', errorAmigable(e));
   }
 }
 function encolarSubida() {
@@ -446,59 +412,35 @@ function encolarSubida() {
 }
 async function subirCambios() {
   if (state.demo) return;
-  const pendReg = localStorage.getItem(LS.pend) === '1';
-  const pendPlan = localStorage.getItem(LS.planPend) === '1';
-  if (!pendReg && !pendPlan) { setSync(token() ? 'ok' : 'lectura'); return; }
-  if (!token()) { setSync('local'); return; }
+  if (!CONFIG.urlGoogle) { setSync('sinHoja'); return; }
+  if (!hayPendientes()) { setSync('ok'); return; }
   setSync('guardando');
-  if (pendReg) {
-    let texto = registrosACsv(state.registros);
-    if (texto !== state.remoto.registro) {
-      const msg = state.mensaje || 'Actualizar registro de entrenamiento';
-      try {
-        if (state.sha.registro === undefined) state.sha.registro = (await leerArchivo(CONFIG.archivoRegistro)).sha;
-        state.sha.registro = await escribirArchivo(CONFIG.archivoRegistro, texto, state.sha.registro, msg);
-      } catch (e) {
-        if (e.status !== 409 && e.status !== 422) throw e;
-        // Alguien (otro dispositivo) guardó antes: mezclar y reintentar.
-        const rem = await leerArchivo(CONFIG.archivoRegistro);
-        state.registros = fusionar(rem.texto ? csvARegistros(rem.texto) : [], state.registros);
-        analizar();
-        render({ conservarDia: state.sucio });
-        texto = registrosACsv(state.registros);
-        state.sha.registro = await escribirArchivo(CONFIG.archivoRegistro, texto, rem.sha, msg);
-      }
-      state.remoto.registro = texto;
+  for (let vuelta = 0; vuelta < 3 && hayPendientes(); vuelta++) {
+    const c = cola();
+    const poner = Object.values(c.poner), quitarK = [...c.quitar];
+    if (poner.length || quitarK.length) {
+      await enviarGoogle({ accion: 'cambios', poner, quitar: quitarK });
+      // Saca de la cola solo lo que se envió (pudo cambiar mientras tanto).
+      const c2 = cola();
+      for (const r of poner) if (JSON.stringify(c2.poner[clave(r)]) === JSON.stringify(r)) delete c2.poner[clave(r)];
+      c2.quitar = c2.quitar.filter(k => !quitarK.includes(k));
+      guardarCola(c2);
     }
-    localStorage.setItem(LS.pend, '0');
-    localStorage.removeItem(LS.borr);
-    guardarLocal();
-  }
-  if (pendPlan) {
-    const texto = JSON.stringify(state.plan, null, 2) + '\n';
-    if (texto !== state.remoto.plan) {
-      try {
-        state.sha.plan = await escribirArchivo(CONFIG.archivoPlan, texto, state.sha.plan, 'Actualizar rutina');
-      } catch (e) {
-        if (e.status !== 409 && e.status !== 422) throw e;
-        const rem = await leerArchivo(CONFIG.archivoPlan);
-        state.sha.plan = await escribirArchivo(CONFIG.archivoPlan, texto, rem.sha, 'Actualizar rutina');
-      }
-      state.remoto.plan = texto;
+    if (localStorage.getItem(LS.planPend) === '1') {
+      await enviarGoogle({ accion: 'plan', plan: state.plan });
+      localStorage.setItem(LS.planPend, '0');
     }
-    localStorage.setItem(LS.planPend, '0');
   }
-  setSync('ok');
+  setSync(hayPendientes() ? 'error' : 'ok', hayPendientes() ? 'Quedaron cambios por subir; se reintentará.' : '');
 }
 function setSync(tipo, detalle = '') {
   const t = {
     demo: ['var(--s1)', 'Modo ejemplo'],
     cargando: ['var(--axis)', 'Cargando…'],
-    guardando: ['var(--warn)', 'Guardando en GitHub…'],
-    ok: ['var(--good)', 'Guardado en GitHub'],
-    lectura: ['var(--axis)', 'Conecta GitHub para guardar'],
-    local: ['var(--warn)', 'Guardado solo en este dispositivo'],
-    error: ['var(--crit)', 'Sin conexión con GitHub'],
+    guardando: ['var(--warn)', 'Guardando…'],
+    ok: ['var(--good)', 'Guardado en tu hoja de Google'],
+    sinHoja: ['var(--warn)', 'Guardado solo en este dispositivo'],
+    error: ['var(--crit)', 'Sin conexión: guardado en este dispositivo'],
   }[tipo];
   const el = $('#sync');
   el.innerHTML = `<i class="punto" style="background:${t[0]}"></i>${t[1]}`;
@@ -911,22 +853,19 @@ function guardarDia() {
     if (!cambios) return;
   }
   if (!cambios) { $('#msgGuardar').textContent = 'No hay cambios que guardar.'; return; }
-  const msg = `Registro ${nombreDia(diaId)} ${fecha}`;
-  aplicarCambios(msg);
+  aplicarCambios();
   $('#msgGuardar').textContent = state.demo
     ? 'Guardado solo en esta vista (modo ejemplo).'
-    : token() ? 'Guardado ✓ Subiendo a GitHub…' : 'Guardado solo en este dispositivo. Conéctalo arriba (🔒) para verlo en todos lados.';
+    : CONFIG.urlGoogle ? 'Guardado ✓ Subiendo a tu hoja…' : 'Guardado en este dispositivo.';
 }
-function aplicarCambios(mensaje) {
+function aplicarCambios() {
   analizar();
   render();
   if (state.demo) return;
   guardarLocal();
-  localStorage.setItem(LS.pend, '1');
-  state.mensaje = mensaje;
   encolarSubida().then(() => {
-    if (state.syncTipo === 'ok' && /Subiendo/.test($('#msgGuardar').textContent)) $('#msgGuardar').textContent = 'Guardado en GitHub ✓';
-    if (state.syncTipo === 'error') $('#msgGuardar').textContent = `Guardado en este dispositivo. ${state.syncDetalle}`;
+    if (state.syncTipo === 'ok' && /Subiendo/.test($('#msgGuardar').textContent)) $('#msgGuardar').textContent = 'Guardado en tu hoja de Google ✓';
+    if (state.syncTipo === 'error') $('#msgGuardar').textContent = 'Sin conexión: quedó guardado en este dispositivo y se sube solo cuando vuelva el internet.';
   });
 }
 function seleccionarEjercicio(ej, desplazar = false) {
@@ -940,9 +879,7 @@ function confirmarSalida() {
 
 /* ---------- Ajustes ---------- */
 function abrirAjustes() {
-  ['#inpToken', '#inpClave', '#inpClave2', '#inpClaveDesb'].forEach(sel => { $(sel).value = ''; });
   renderConexion();
-  $('#estadoToken').textContent = state.syncTipo === 'error' && state.syncDetalle ? state.syncDetalle : '';
   $('#msgExcel').textContent = '';
   $('#msgPlan').textContent = '';
   renderEditorPlan();
@@ -991,126 +928,21 @@ function guardarPlan(plan, aviso) {
   $('#msgPlan').textContent = aviso;
   encolarSubida();
 }
-/* ---------- Conexión universal: token cifrado con tu clave ---------- */
-// El token se guarda cifrado (PBKDF2 + AES-GCM) en datos/llave.json.
-// En un dispositivo nuevo basta con escribir la clave una vez.
-const ITER_CLAVE = 600000;
-const aB64 = buf => { const u = new Uint8Array(buf); let t = ''; for (let i = 0; i < u.length; i++) t += String.fromCharCode(u[i]); return btoa(t); };
-const deB64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
-async function derivarLlave(clave, salt, iter) {
-  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(clave), 'PBKDF2', false, ['deriveKey']);
-  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-}
-async function cifrarToken(tok, clave) {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const k = await derivarLlave(clave, salt, ITER_CLAVE);
-  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, new TextEncoder().encode(tok));
-  return { v: 1, kdf: 'PBKDF2-SHA256', iter: ITER_CLAVE, cifrado: 'AES-GCM-256', salt: aB64(salt), iv: aB64(iv), ct: aB64(ct) };
-}
-async function descifrarToken(obj, clave) {
-  const k = await derivarLlave(clave, deB64(obj.salt), obj.iter || ITER_CLAVE);
-  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: deB64(obj.iv) }, k, deB64(obj.ct));
-  return new TextDecoder().decode(pt);
-}
-async function probarToken(tok) {
-  const r = await fetch(`https://api.github.com/repos/${CONFIG.owner}/${CONFIG.repo}`, { headers: cabeceras(tok), cache: 'no-store' });
-  return r.status;
-}
-
-// Primera vez (o cambiar token / clave): guarda el token cifrado en el repo.
-async function configurarConexion() {
-  const msg = t => { $('#estadoToken').textContent = t; };
-  if (state.demo) return msg('En modo ejemplo no se guarda nada. Abre la página sin "?demo".');
-  const tok = $('#inpToken').value.trim() || token();
-  const c1 = $('#inpClave').value, c2 = $('#inpClave2').value;
-  if (!tok) return msg('Pega el token primero.');
-  if (c1.length < 8) return msg('La clave debe tener al menos 8 caracteres.');
-  if (c1 !== c2) return msg('Las dos claves no coinciden.');
-  msg('Probando el token…');
-  try {
-    const st = await probarToken(tok);
-    if (st === 401) return msg('Ese token no es válido. Revisa que lo copiaste completo.');
-    if (st !== 200) return msg(`El token no tiene acceso a ${CONFIG.owner}/${CONFIG.repo}. Revisa "Repository access".`);
-    msg('Guardando tu llave cifrada en GitHub…');
-    const obj = await cifrarToken(tok, c1);
-    const texto = JSON.stringify(obj, null, 2) + '\n';
-    try {
-      if (!state.sha.llave) state.sha.llave = (await leerArchivo(CONFIG.archivoLlave)).sha;
-      state.sha.llave = await escribirArchivo(CONFIG.archivoLlave, texto, state.sha.llave, 'Guardar llave cifrada', tok);
-    } catch (e) {
-      if (e.status !== 409 && e.status !== 422) throw e;
-      const rem = await leerArchivo(CONFIG.archivoLlave);
-      state.sha.llave = await escribirArchivo(CONFIG.archivoLlave, texto, rem.sha, 'Guardar llave cifrada', tok);
-    }
-    state.llave = obj;
-    state.llaveCargada = true;
-  } catch (e) {
-    return msg(errorAmigable(e));
-  }
-  localStorage.setItem(LS.token, tok);
-  ['#inpToken', '#inpClave', '#inpClave2'].forEach(sel => { $(sel).value = ''; });
-  msg('Conectado ✓ Subiendo lo que tengas guardado…');
-  await sincronizar();
-  await state.cola;
-  renderConexion();
-  msg(state.syncTipo === 'error' ? state.syncDetalle : 'Listo ✓ En tus otros dispositivos solo escribe tu clave.');
-}
-
-// Dispositivo nuevo: con la clave se recupera el token guardado.
-async function desbloquear(clave, salida) {
-  const msg = t => { if (salida) salida.textContent = t; };
-  if (state.demo) return msg('En modo ejemplo no se guarda nada.');
-  if (!clave) return msg('Escribe tu clave.');
-  msg('Comprobando…');
-  try {
-    if (!state.llave) {
-      const r = await leerArchivo(CONFIG.archivoLlave);
-      state.sha.llave = r.sha;
-      state.llave = r.texto ? JSON.parse(r.texto) : null;
-    }
-    if (!state.llave) return msg('Todavía no configuraste una clave. Hazlo en ⚙ Ajustes.');
-    let tok;
-    try { tok = await descifrarToken(state.llave, clave); } catch { return msg('Clave incorrecta.'); }
-    const st = await probarToken(tok);
-    if (st === 401) return msg('Tu token de GitHub venció. Crea uno nuevo en ⚙ Ajustes → Configurar.');
-    if (st !== 200) return msg('El token guardado ya no tiene acceso al repositorio. Configúralo de nuevo en ⚙ Ajustes.');
-    localStorage.setItem(LS.token, tok);
-  } catch (e) {
-    return msg(e.message || 'No se pudo conectar con GitHub.');
-  }
-  msg('Conectado ✓');
-  await sincronizar();
-  await state.cola;
-  renderConexion();
-}
-
+/* ---------- Estado de la conexión con la hoja ---------- */
 function renderConexion() {
-  const conectado = !!token();
-  const banner = $('#bannerConectar');
-  if (state.demo || conectado || !state.llaveCargada) {
-    banner.hidden = true;
-  } else if (state.llave) {
-    banner.hidden = false;
-    banner.innerHTML = `<b>🔒 Este dispositivo todavía no guarda en GitHub.</b> Escribe tu clave una sola vez y lo que registres aquí se verá en todos tus dispositivos.
-      <span class="fila"><input type="password" id="inpClaveBanner" placeholder="Tu clave" autocomplete="current-password"><button type="button" class="btn primario" data-accion="desbloquear">Conectar</button></span>
-      <span class="nota" id="msgBanner" role="status"></span>`;
-  } else {
-    banner.hidden = false;
-    banner.innerHTML = `<b>☁ Falta un paso para que tus datos se vean en todos tus dispositivos.</b> Conecta GitHub una sola vez; después, en otro celular o computadora solo escribes tu clave.
-      <span class="fila"><button type="button" class="btn primario" data-accion="configurar">Conectar GitHub</button></span>`;
-  }
-  $('#estadoConexion').textContent = state.demo
+  const t = state.demo
     ? 'Modo ejemplo: no se guarda nada.'
-    : conectado
-      ? `✓ Este dispositivo guarda en ${CONFIG.owner}/${CONFIG.repo}. Tus datos se ven en todos tus dispositivos.`
-      : state.llave
-        ? 'Este dispositivo todavía no está conectado. Escribe tu clave:'
-        : 'Aún no conectas GitHub: lo que registres queda solo en este dispositivo.';
-  $('#bloqueDesbloquear').hidden = state.demo || conectado || !state.llave;
-  $('#bloqueConfig').open = !state.demo && !conectado && !state.llave;
-  $('#btnQuitarToken').hidden = !conectado;
-  $('#lblTokenOpcional').textContent = conectado ? ' (déjalo vacío para usar el actual)' : '';
+    : !CONFIG.urlGoogle
+      ? 'Todavía no está conectada la hoja de Google: lo que registres queda en este dispositivo y se subirá cuando se conecte.'
+      : state.syncTipo === 'error'
+        ? state.syncDetalle
+        : '✓ Todo lo que registras se guarda en tu hoja de Google y se ve igual en cualquier celular o computadora. Nadie tiene que iniciar sesión.';
+  $('#estadoConexion').textContent = t;
+  const a = $('#lnkHoja');
+  a.hidden = !state.urlHoja;
+  if (state.urlHoja) a.href = state.urlHoja;
+  const pie = $('#lnkCsv');
+  if (pie && state.urlHoja) pie.href = state.urlHoja;
 }
 
 /* ---------- Excel / CSV ---------- */
@@ -1179,7 +1011,7 @@ async function importarCsv(file) {
     if (!nuevos.length) { $('#msgExcel').textContent = 'El archivo no tiene filas válidas.'; return; }
     if (!confirm(`Se importarán ${nuevos.length} filas. Si una fecha y ejercicio ya existen, se reemplazan. ¿Continuar?`)) return;
     nuevos.forEach(upsert);
-    aplicarCambios(`Importar ${nuevos.length} filas desde CSV`);
+    aplicarCambios();
     $('#msgExcel').textContent = `Importadas ${nuevos.length} filas ✓`;
   } catch (e) {
     $('#msgExcel').textContent = e.message;
@@ -1285,30 +1117,21 @@ function conectarEventos() {
     const r = state.idx.get(b.dataset.clave);
     if (!r || !confirm(`¿Borrar "${r.ejercicio}" del ${fechaLarga(r.fecha)}?`)) return;
     quitar(r);
-    aplicarCambios(`Borrar ${r.ejercicio} ${r.fecha}`);
+    aplicarCambios();
   });
   $('#btnAjustes').onclick = abrirAjustes;
   $('#sync').onclick = abrirAjustes;
   $('[data-cerrar]').onclick = () => $('#ajustes').close();
   $('#ajustes').addEventListener('click', e => { if (e.target === $('#ajustes')) $('#ajustes').close(); });
-  $('#btnToken').onclick = configurarConexion;
-  $('#btnDesbloquear').onclick = () => desbloquear($('#inpClaveDesb').value, $('#estadoToken'));
-  $('#inpClaveDesb').addEventListener('keydown', e => { if (e.key === 'Enter') desbloquear(e.target.value, $('#estadoToken')); });
-  $('#bannerConectar').addEventListener('click', e => {
-    const b = e.target.closest('[data-accion]');
-    if (!b) return;
-    if (b.dataset.accion === 'desbloquear') desbloquear($('#inpClaveBanner').value, $('#msgBanner'));
-    else { abrirAjustes(); $('#bloqueConfig').open = true; }
-  });
-  $('#bannerConectar').addEventListener('keydown', e => {
-    if (e.key === 'Enter' && e.target.id === 'inpClaveBanner') desbloquear(e.target.value, $('#msgBanner'));
-  });
-  $('#btnQuitarToken').onclick = () => {
-    localStorage.removeItem(LS.token);
-    $('#estadoToken').textContent = 'Este dispositivo se desconectó. Tus datos siguen en GitHub.';
+  $('#btnSincronizar').onclick = async () => {
+    await sincronizar();
+    await state.cola;
     renderConexion();
-    setSync(localStorage.getItem(LS.pend) === '1' ? 'local' : 'lectura');
   };
+  document.addEventListener('visibilitychange', () => {
+    // Al volver a la página, trae lo último (por si registraste desde otro dispositivo).
+    if (!document.hidden && !state.sucio) sincronizar();
+  });
   $('#btnXlsx').onclick = descargarExcel;
   $('#btnCsv').onclick = descargarCsv;
   $('#inpCsv').onchange = e => { const f = e.target.files[0]; if (f) importarCsv(f); e.target.value = ''; };
@@ -1319,7 +1142,7 @@ function conectarEventos() {
     ta.disabled = e.target.checked;
     if (!e.target.checked && !ta.value.trim()) ta.value = ejerciciosDe('lunes').join('\n');
   });
-  $('#btnPlan').onclick = () => guardarPlan(leerEditorPlan(), token() ? 'Rutina guardada ✓ (subiendo a GitHub)' : 'Rutina guardada en este dispositivo ✓');
+  $('#btnPlan').onclick = () => guardarPlan(leerEditorPlan(), CONFIG.urlGoogle ? 'Rutina guardada ✓ (subiendo a tu hoja)' : 'Rutina guardada en este dispositivo ✓');
   $('#btnPlanDefecto').onclick = () => {
     if (!confirm('¿Volver a la rutina original? Tus registros no se borran.')) return;
     const p = normalizarPlan(null);
@@ -1340,6 +1163,9 @@ function init() {
     $('#bannerDemo').hidden = false;
   } else {
     cargarLocal();
+    // Versión anterior (GitHub): lo que quedó sin subir pasa a la cola de la hoja.
+    if (localStorage.getItem('gym.pendiente') === '1') state.registros.forEach(upsert);
+    ['gym.pendiente', 'gym.borrados', 'gym.token'].forEach(k => localStorage.removeItem(k));
   }
   analizar();
   const pf = params.get('fecha');
@@ -1347,11 +1173,10 @@ function init() {
   if (state.demo && !pf && state.registros.length) f = deISO(state.registros[state.registros.length - 1].fecha);
   irAFecha(f);
   $('#txtRango').textContent = `${state.plan.repsMin}–${state.plan.repsMax}`;
-  $('#txtRepo').textContent = CONFIG.repo;
-  $('#lnkCsv').href = `https://github.com/${CONFIG.owner}/${CONFIG.repo}/blob/${CONFIG.branch}/${CONFIG.archivoRegistro}`;
   conectarEventos();
   render();
-  setSync(state.demo ? 'demo' : localStorage.getItem(LS.pend) === '1' ? 'local' : 'cargando');
+  setSync(state.demo ? 'demo' : CONFIG.urlGoogle ? 'cargando' : 'sinHoja');
+  renderConexion();
   sincronizar();
 }
 

@@ -8,17 +8,23 @@ Página para registrar cada día **series, repeticiones y peso** de la rutina, c
 
 ## Dónde se guardan los datos
 
-| Archivo | Qué tiene |
-|---|---|
-| `datos/registro.csv` | Cada sesión: `fecha, dia, ejercicio, series, repeticiones, peso_kg`. Se abre con Excel. |
-| `datos/plan.json` | La rutina de cada día (se edita desde ⚙ Ajustes → Rutina). |
-| `datos/llave.json` | El token de GitHub **cifrado** con tu clave (PBKDF2 + AES-GCM). Sin la clave no sirve. |
+En **una hoja de Google** del dueño, sin que nadie tenga que iniciar sesión: la página lee y guarda a través de
+una *aplicación web* de Apps Script ([`google/Codigo.gs`](google/Codigo.gs)).
 
-Los datos son **universales**: cualquier dispositivo que abra la página ve lo mismo, porque se leen de este repositorio.
-Para **guardar**, la página necesita un *fine-grained token* con permiso **Contents: Read and write** solo para este
-repositorio. Se configura **una sola vez** en ⚙ Ajustes junto con una *clave del gimnasio*; en cualquier otro celular o
-computadora solo se escribe esa clave. Desde Ajustes también se descarga un **Excel (.xlsx)** con las hojas
-*Registro*, *Resumen* y *Rutina*.
+| Hoja | Qué tiene |
+|---|---|
+| `Registro` | Cada sesión: `fecha, dia, ejercicio, series, repeticiones, peso_kg`. Se descarga como Excel. |
+| `Ajustes` | La rutina (se edita desde ⚙ Ajustes → Rutina en la página). |
+
+Si no hay internet, lo guardado queda en el dispositivo y se sube solo después.
+Desde ⚙ Ajustes también se descarga un **Excel (.xlsx)** con las hojas *Registro*, *Resumen* y *Rutina*.
+
+### Instalar la hoja (una sola vez)
+
+1. Crea una hoja de Google nueva → **Extensiones → Apps Script**.
+2. Borra lo que haya, pega [`google/Codigo.gs`](google/Codigo.gs) y guarda.
+3. **Implementar → Nueva implementación → Aplicación web**. *Ejecutar como:* Yo. *Quién tiene acceso:* Cualquier persona.
+4. Autoriza con tu cuenta y copia la URL que termina en `/exec`. Va en `CONFIG.urlGoogle` de `app.js`.
 
 ## Cómo se calcula el progreso
 
