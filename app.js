@@ -102,11 +102,51 @@ const num = v => {
 };
 const sinAcentos = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 
+/* ---------- Series de cada ejercicio ---------- */
+// Cada serie se guarda aparte (reps y peso pueden cambiar de una serie a otra).
+// Los registros antiguos solo tienen series × reps × peso: se leen como N series iguales.
+const seriesDe = r => (Array.isArray(r.porSerie) && r.porSerie.length
+  ? r.porSerie
+  : Array.from({ length: r.series || 0 }, () => ({ reps: r.reps, peso: r.peso })));
+// Resumen que usan las gráficas: cuántas series, la más pesada y sus reps.
+function resumir(porSerie) {
+  const peso = Math.max(...porSerie.map(s => s.peso));
+  const reps = Math.max(...porSerie.filter(s => s.peso === peso).map(s => s.reps));
+  return { series: porSerie.length, reps, peso };
+}
+const repsPromedio = r => prom(seriesDe(r).map(s => s.reps)) ?? 0;
+// Un solo valor si todas las series coinciden; si no, "10/9/8".
+const juntar = (vals, f = v => v) => (vals.every(v => v === vals[0]) ? f(vals[0]) : vals.map(f).join('/'));
+// "3 × 10 con 40 kg" · "10, 9, 8 reps con 40 kg" · "10 × 40 kg, 8 × 45 kg"
+function textoSeries(r) {
+  const ss = seriesDe(r);
+  if (!ss.length) return '';
+  const mismoPeso = ss.every(s => s.peso === ss[0].peso);
+  if (mismoPeso && ss.every(s => s.reps === ss[0].reps)) return `${ss.length} × ${ss[0].reps} con ${fmt(ss[0].peso)} kg`;
+  if (mismoPeso) return `${ss.map(s => s.reps).join(', ')} reps con ${fmt(ss[0].peso)} kg`;
+  return ss.map(s => `${s.reps} × ${fmt(s.peso)} kg`).join(', ');
+}
+// Para la hoja de Google y el CSV: "10x40;9x40;8x35"
+const porSerieATexto = ss => ss.map(s => `${s.reps}x${s.peso}`).join(';');
+function leerPorSerie(v) {
+  const lista = Array.isArray(v)
+    ? v
+    : String(v ?? '').split(';').map(t => t.trim()).filter(Boolean).map(t => {
+      const m = t.match(/^(\d+)\s*[x×]\s*(\d+(?:[.,]\d+)?)$/i);
+      return m ? { reps: +m[1], peso: Number(m[2].replace(',', '.')) } : null;
+    });
+  const ok = lista
+    .map(s => s && { reps: Number(s.reps), peso: Number(s.peso) })
+    .filter(s => s && Number.isInteger(s.reps) && s.reps > 0 && s.peso >= 0);
+  return ok.length && ok.length === lista.length ? ok : null;
+}
+
 /* ---------- Métricas (con base en estudios) ---------- */
-// Epley (1985): 1RM ≈ peso × (1 + reps / 30)
-const e1rm = r => (r.peso > 0 ? r.peso * (1 + r.reps / 30) : r.reps);
-// Volumen de carga: series × reps × peso
-const volumen = r => r.series * r.reps * (r.peso > 0 ? r.peso : 1);
+// Epley (1985): 1RM ≈ peso × (1 + reps / 30), con la mejor serie de la sesión
+const e1rmSerie = s => (s.peso > 0 ? s.peso * (1 + s.reps / 30) : s.reps);
+const e1rm = r => Math.max(0, ...seriesDe(r).map(e1rmSerie));
+// Volumen de carga: suma de reps × peso de cada serie (= series × reps × peso si todas son iguales)
+const volumen = r => suma(seriesDe(r).map(s => s.reps * (s.peso > 0 ? s.peso : 1)));
 const pct = (a, b) => (b ? ((a - b) / b) * 100 : 0);
 // Puntaje de la sesión vs. la vez anterior del mismo ejercicio
 function puntaje(act, ant) {
@@ -222,8 +262,10 @@ function tendencia(ej) {
 }
 
 // Doble progresión (ACSM 2009): al llegar al tope del rango, subir 2–10 % la carga.
-function sugerencia(ult, hist) {
+function sugerencia(ultimo, hist) {
   const { repsMin, repsMax } = state.plan;
+  // Se sube de peso cuando TODAS las series con el peso más alto llegan al tope: se usa la que menos reps hizo.
+  const ult = { ...ultimo, reps: Math.min(...seriesDe(ultimo).filter(s => s.peso === ultimo.peso).map(s => s.reps)) };
   if (!(ult.peso > 0)) {
     return ult.reps >= repsMax ? `Llegaste a ${ult.reps} reps: agrega peso o una serie más.` : `Busca +1 repetición por serie (meta: ${repsMax}).`;
   }
@@ -297,20 +339,23 @@ function aplicarColaA(lista) {
 function normalizarRegistro(r) {
   const fecha = normalizarFecha(r && r.fecha);
   const ejercicio = String((r && r.ejercicio) || '').trim();
-  const series = Number(r && r.series), reps = Number(r && r.reps), peso = Number(r && r.peso);
+  const porSerie = leerPorSerie(r && r.porSerie);
+  const { series, reps, peso } = porSerie
+    ? resumir(porSerie)
+    : { series: Number(r && r.series), reps: Number(r && r.reps), peso: Number(r && r.peso) };
   if (!fecha || !ejercicio || !(series > 0) || !(reps > 0) || !(peso >= 0)) return null;
   let dia = sinAcentos(r.dia || '');
   if (!DIAS_SEMANA.includes(dia)) dia = DIAS_SEMANA[deISO(fecha).getDay()];
-  return { fecha, dia, ejercicio, series, reps, peso };
+  return { fecha, dia, ejercicio, series, reps, peso, ...(porSerie ? { porSerie } : {}) };
 }
 
 /* ---------- CSV (se abre con Excel) ---------- */
-const CABECERA = ['fecha', 'dia', 'ejercicio', 'series', 'repeticiones', 'peso_kg'];
+const CABECERA = ['fecha', 'dia', 'ejercicio', 'series', 'repeticiones', 'peso_kg', 'detalle_series'];
 function registrosACsv(lista) {
   const celda = v => { const s = String(v); return /[",\n\r;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   const filas = [...lista]
     .sort((a, b) => a.fecha.localeCompare(b.fecha) || ordenDia(a.dia) - ordenDia(b.dia) || a.ejercicio.localeCompare(b.ejercicio))
-    .map(r => [r.fecha, r.dia, r.ejercicio, r.series, r.reps, r.peso].map(celda).join(','));
+    .map(r => [r.fecha, r.dia, r.ejercicio, r.series, r.reps, r.peso, r.porSerie ? porSerieATexto(r.porSerie) : ''].map(celda).join(','));
   return [CABECERA.join(','), ...filas].join('\n') + '\n';
 }
 function parsearCsv(texto) {
@@ -348,16 +393,18 @@ function csvARegistros(texto) {
   const col = (...nombres) => cab.findIndex(h => nombres.includes(h));
   const iF = col('fecha'), iD = col('dia'), iE = col('ejercicio');
   const iS = col('series'), iR = col('repeticiones', 'reps'), iP = col('peso_kg', 'peso', 'peso (kg)');
+  const iDet = col('detalle_series', 'detalle');
   if ([iF, iE, iS, iR, iP].some(i => i < 0)) throw new Error('El CSV necesita las columnas: fecha, dia, ejercicio, series, repeticiones, peso_kg');
   const out = [];
   for (const f of filas.slice(1)) {
     const fecha = normalizarFecha(f[iF]);
     const ejercicio = String(f[iE] || '').trim();
-    const series = num(f[iS]), reps = num(f[iR]), peso = num(f[iP]);
+    const porSerie = iDet >= 0 ? leerPorSerie(f[iDet]) : null;
+    const { series, reps, peso } = porSerie ? resumir(porSerie) : { series: num(f[iS]), reps: num(f[iR]), peso: num(f[iP]) };
     if (!fecha || !ejercicio || !(series > 0) || !(reps > 0) || !(peso >= 0)) continue;
     let dia = iD >= 0 ? sinAcentos(f[iD]) : '';
     if (!DIAS_SEMANA.includes(dia)) dia = DIAS_SEMANA[deISO(fecha).getDay()];
-    out.push({ fecha, dia, ejercicio, series, reps, peso });
+    out.push({ fecha, dia, ejercicio, series, reps, peso, ...(porSerie ? { porSerie } : {}) });
   }
   return out;
 }
@@ -536,22 +583,65 @@ function tarjetaEjercicio(ej, fecha) {
   const ult = hist[hist.length - 1];
   const sug = ult ? sugerencia(ult, hist) : `Primera vez: elige un peso con el que llegues a ${state.plan.repsMin}–${state.plan.repsMax} repeticiones.`;
   const chip = hoy ? chipHTML(state.puntajes.get(clave(hoy))) : '';
+  const filas = hoy ? seriesDe(hoy).map((s, i) => filaSerie(i, s, sugeridaSerie(prev, i))) : [filaSerie(0, {}, sugeridaSerie(prev, 0))];
   return `<article class="ej" data-ej="${esc(ej)}">
     <div class="ej-cab"><h3>${esc(ej)}</h3><span data-chip>${chip}</span></div>
     <p class="ej-ultima">${prev
-      ? `Anterior (${nombreCorto(prev.dia)} ${fechaCorta(prev.fecha)}): <b>${prev.series} × ${prev.reps}</b> con <b>${fmt(prev.peso)} kg</b>`
+      ? `Anterior (${nombreCorto(prev.dia)} ${fechaCorta(prev.fecha)}): <b>${esc(textoSeries(prev))}</b>`
       : 'Sin sesiones anteriores'}</p>
     <div class="ej-cuerpo">
-      <div class="campos">
-        <label>Series<input name="series" type="number" inputmode="numeric" min="1" max="20" step="1" value="${hoy?.series ?? ''}" placeholder="${prev?.series ?? 3}"></label>
-        <label>Reps<input name="reps" type="number" inputmode="numeric" min="1" max="100" step="1" value="${hoy?.reps ?? ''}" placeholder="${prev?.reps ?? state.plan.repsMin}"></label>
-        <label>Peso kg<input name="peso" type="number" inputmode="decimal" min="0" max="999" step="0.25" value="${hoy?.peso ?? ''}" placeholder="${prev ? prev.peso : 0}"></label>
-        ${prev && !hoy ? '<button type="button" class="btn btn-repetir" title="Copiar los valores de la sesión anterior">↺ Igual</button>' : ''}
+      <div class="ej-series">
+        <div class="series-cab" aria-hidden="true"><span>Serie</span><span>Reps</span><span>Peso kg</span><span></span></div>
+        <div class="series" data-series>${filas.join('')}</div>
+        <div class="series-acciones">
+          <button type="button" class="btn btn-agregar-serie">+ Agregar serie</button>
+          ${prev && !hoy ? '<button type="button" class="btn btn-repetir" title="Copiar las series de la sesión anterior">↺ Igual que la anterior</button>' : ''}
+        </div>
       </div>
       <div class="ej-graf">${sparkline(hist)}</div>
     </div>
     <p class="ej-sug">💡 ${esc(sug)}</p>
   </article>`;
+}
+// Lo que se muestra en gris en una serie vacía: la misma serie de la sesión anterior.
+function sugeridaSerie(prev, i) {
+  if (!prev) return { reps: state.plan.repsMin, peso: '' };
+  const ss = seriesDe(prev);
+  return ss[Math.min(i, ss.length - 1)];
+}
+function filaSerie(i, s = {}, ph = {}) {
+  const n = i + 1;
+  return `<div class="serie">
+    <span class="serie-n" aria-hidden="true">${n}</span>
+    <input name="reps" type="number" inputmode="numeric" min="1" max="100" step="1" value="${s.reps ?? ''}" placeholder="${ph.reps ?? ''}" aria-label="Repeticiones de la serie ${n}">
+    <input name="peso" type="number" inputmode="decimal" min="0" max="999" step="0.25" value="${s.peso ?? ''}" placeholder="${ph.peso ?? ''}" aria-label="Peso en kg de la serie ${n}">
+    <button type="button" class="btn-quitar-serie" title="Quitar esta serie" aria-label="Quitar la serie ${n}">✕</button>
+  </div>`;
+}
+function agregarSerie(card) {
+  const cont = $('[data-series]', card);
+  const filas = $$('.serie', cont);
+  // El peso suele repetirse entre series: se copia el de la serie anterior (se puede cambiar).
+  const pesoAnt = filas.length ? num($('[name=peso]', filas[filas.length - 1]).value) : null;
+  const prev = anteriorA(card.dataset.ej, fechaDe(state.diaId));
+  cont.insertAdjacentHTML('beforeend', filaSerie(filas.length, { peso: Number.isFinite(pesoAnt) ? pesoAnt : undefined }, sugeridaSerie(prev, filas.length)));
+  $('.serie:last-child [name=reps]', cont).focus();
+}
+function quitarSerie(card, fila) {
+  fila.remove();
+  $$('.serie', card).forEach((f, i) => {
+    const n = i + 1;
+    $('.serie-n', f).textContent = n;
+    $('[name=reps]', f).setAttribute('aria-label', `Repeticiones de la serie ${n}`);
+    $('[name=peso]', f).setAttribute('aria-label', `Peso en kg de la serie ${n}`);
+    $('.btn-quitar-serie', f).setAttribute('aria-label', `Quitar la serie ${n}`);
+  });
+  ($('.btn-agregar-serie', card)).focus();
+}
+function copiarAnterior(card) {
+  const prev = anteriorA(card.dataset.ej, fechaDe(state.diaId));
+  if (!prev) return;
+  $('[data-series]', card).innerHTML = seriesDe(prev).map((s, i) => filaSerie(i, s, s)).join('');
 }
 
 function sparkline(hist) {
@@ -566,7 +656,7 @@ function sparkline(hist) {
   const d = pts.map((r, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(r.peso).toFixed(1)}`).join('');
   const puntos = pts.map((r, i) => {
     const c = colorDe(state.puntajes.get(clave(r))) || 'var(--neutral)';
-    return `<circle cx="${x(i).toFixed(1)}" cy="${y(r.peso).toFixed(1)}" r="4.5" style="fill:${c}"><title>${fechaCorta(r.fecha)}: ${r.series}×${r.reps} con ${fmt(r.peso)} kg</title></circle>`;
+    return `<circle cx="${x(i).toFixed(1)}" cy="${y(r.peso).toFixed(1)}" r="4.5" style="fill:${c}"><title>${fechaCorta(r.fecha)}: ${textoSeries(r)}</title></circle>`;
   }).join('');
   const a = pts[0], b = pts[pts.length - 1];
   return `<svg class="spark" viewBox="0 0 ${W} ${H}" role="img" aria-label="Peso de las últimas ${pts.length} sesiones: de ${fmt(a.peso)} a ${fmt(b.peso)} kg">
@@ -654,7 +744,7 @@ function renderGraficaDia() {
     title: items => (items[0] ? `${d.nombre} ${fechaLarga(fechas[items[0].dataIndex])}` : ''),
     label: ctx => {
       const r = ctx.dataset._regs[ctx.dataIndex];
-      return r ? ` ${signo(ctx.parsed.y)}  ${ctx.dataset.label} · ${r.series}×${r.reps} con ${fmt(r.peso)} kg` : '';
+      return r ? ` ${signo(ctx.parsed.y)}  ${ctx.dataset.label} · ${textoSeries(r)}` : '';
     },
   };
   grafica('graficaDia', { type: 'line', data: { labels: fechas.map(fechaCorta), datasets }, options: o });
@@ -676,7 +766,7 @@ function renderTimeline() {
     const p = prom(lista.map(r => state.puntajes.get(clave(r))).filter(x => x != null));
     const ult = lista[lista.length - 1];
     const bg = colorDe(p) || 'var(--neutral)';
-    const detalle = lista.map(r => `${nombreCorto(r.dia)} ${fechaCorta(r.fecha)}: ${r.series}×${r.reps} con ${fmt(r.peso)} kg`).join('\n');
+    const detalle = lista.map(r => `${nombreCorto(r.dia)} ${fechaCorta(r.fecha)}: ${textoSeries(r)}`).join('\n');
     const titulo = `${ej}\n${detalle}\n${p == null ? 'Primera vez' : `${signo(p)} → ${estado(p).texto}`}`;
     return `<td class="${sel.trim()}"><button type="button" class="hm-celda" data-ej="${esc(ej)}" style="background:${bg};color:${tintaSobre(p)}" title="${esc(titulo)}">${fmt(ult.peso)}<span class="hm-ico" aria-hidden="true">${estado(p).icono}</span></button></td>`;
   };
@@ -708,7 +798,7 @@ function renderProgreso() {
     const activo = ej === state.ejSel ? ' activo' : '';
     return `<button type="button" class="mini${activo}" data-ej="${esc(ej)}">
       <span class="mini-cab"><span class="mini-nombre" title="${esc(ej)}">${esc(ej)}</span>${tend != null ? chipHTML(tend, { rango: ESCALA_TENDENCIA, texto: '', titulo: 'Tendencia de fuerza estimada en 4 semanas' }) : ''}</span>
-      <span class="mini-dato">${ult ? `Última: ${ult.series}×${ult.reps} con ${fmt(ult.peso)} kg` : 'Aún sin registros'}</span>
+      <span class="mini-dato">${ult ? `Última: ${esc(textoSeries(ult))}` : 'Aún sin registros'}</span>
       ${lista.length >= 2 ? sparkline(lista).replace(/<small>.*<\/small>/, '') : '<span class="spark-vacio">Sin gráfica todavía</span>'}
     </button>`;
   }).join('');
@@ -743,7 +833,7 @@ function renderDetalle() {
       label: ctx => {
         const r = lista[ctx.dataIndex];
         const p = state.puntajes.get(clave(r));
-        return [` ${fmt(r.peso)} kg · ${r.series}×${r.reps}`, ` ${p == null ? 'Primera vez' : `${signo(p)} ${estado(p).texto}`}`];
+        return [` ${textoSeries(r)}`, ` ${p == null ? 'Primera vez' : `${signo(p)} ${estado(p).texto}`}`];
       },
     };
     grafica('graficaPeso', {
@@ -764,9 +854,9 @@ function renderDetalle() {
   }
   // 2) Métrica elegida (una sola escala por gráfica)
   const met = {
-    volumen: { titulo: 'Volumen (series × reps × kg)', f: volumen, u: v => `${fmtInt(v)} kg` },
+    volumen: { titulo: 'Volumen (reps × kg de cada serie)', f: volumen, u: v => `${fmtInt(v)} kg` },
     series: { titulo: 'Series por sesión', f: r => r.series, u: v => `${fmt(v)}` },
-    reps: { titulo: 'Repeticiones por serie', f: r => r.reps, u: v => `${fmt(v)}` },
+    reps: { titulo: 'Repeticiones por serie (promedio)', f: r => Math.round(repsPromedio(r) * 10) / 10, u: v => `${fmt(v)}` },
     e1rm: { titulo: '1RM estimado (Epley)', f: e1rm, u: v => `${fmt(Math.round(v * 10) / 10)} kg` },
   }[state.metrica];
   $('#metTitulo').textContent = met.titulo;
@@ -799,7 +889,7 @@ function renderDetalle() {
       const p = state.puntajes.get(clave(r));
       return `<tr>
         <td>${fechaCorta(r.fecha)} ${deISO(r.fecha).getFullYear()}</td><td class="izq">${nombreDia(r.dia)}</td>
-        <td>${r.series}</td><td>${r.reps}</td><td>${fmt(r.peso)} kg</td><td>${fmtInt(volumen(r))} kg</td>
+        <td>${r.series}</td><td>${juntar(seriesDe(r).map(s => s.reps))}</td><td>${juntar(seriesDe(r).map(s => s.peso), fmt)} kg</td><td>${fmtInt(volumen(r))} kg</td>
         <td>${fmt(Math.round(e1rm(r) * 10) / 10)} kg</td><td class="izq">${chipHTML(p)}</td>
         <td><button type="button" class="btn-borrar" data-clave="${esc(clave(r))}" title="Borrar esta sesión" aria-label="Borrar sesión del ${fechaCorta(r.fecha)}">🗑</button></td>
       </tr>`;
@@ -808,11 +898,14 @@ function renderDetalle() {
 
 /* ---------- Acciones ---------- */
 function leerCampos(card) {
-  const v = n => num($(`[name=${n}]`, card).value);
-  const series = v('series'), reps = v('reps'), peso = v('peso');
-  const vacio = [series, reps, peso].every(x => x == null);
-  const valido = series > 0 && reps > 0 && peso >= 0 && Number.isInteger(series) && Number.isInteger(reps);
-  return { series, reps, peso, vacio, valido };
+  // Las filas que quedaron en blanco no cuentan.
+  const llenas = $$('.serie', card)
+    .map(f => ({ reps: num($('[name=reps]', f).value), peso: num($('[name=peso]', f).value) }))
+    .filter(s => s.reps != null || s.peso != null);
+  const porSerie = llenas.filter(s => Number.isInteger(s.reps) && s.reps > 0 && s.peso != null && s.peso >= 0);
+  const vacio = llenas.length === 0;
+  const valido = !vacio && porSerie.length === llenas.length;
+  return { porSerie, vacio, valido, ...(valido ? resumir(porSerie) : {}) };
 }
 function alEscribir(ev) {
   const card = ev.target.closest('.ej');
@@ -844,12 +937,12 @@ function guardarDia() {
       continue;
     }
     if (!v.valido) { incompletos.push(ej); continue; }
-    if (existe && existe.series === v.series && existe.reps === v.reps && existe.peso === v.peso) continue;
-    upsert({ fecha, dia: diaId, ejercicio: ej, series: v.series, reps: v.reps, peso: v.peso });
+    if (existe && porSerieATexto(seriesDe(existe)) === porSerieATexto(v.porSerie)) continue;
+    upsert({ fecha, dia: diaId, ejercicio: ej, series: v.series, reps: v.reps, peso: v.peso, porSerie: v.porSerie });
     cambios++;
   }
   if (incompletos.length) {
-    $('#msgGuardar').textContent = `Completa series, reps y peso en: ${incompletos.join(', ')}.`;
+    $('#msgGuardar').textContent = `Completa reps y peso de cada serie en: ${incompletos.join(', ')}.`;
     if (!cambios) return;
   }
   if (!cambios) { $('#msgGuardar').textContent = 'No hay cambios que guardar.'; return; }
@@ -973,7 +1066,7 @@ async function descargarExcel() {
       const p = state.puntajes.get(clave(r));
       return {
         Fecha: r.fecha, Día: nombreDia(r.dia), Ejercicio: r.ejercicio,
-        Series: r.series, Repeticiones: r.reps, 'Peso (kg)': r.peso,
+        Series: r.series, Repeticiones: juntar(seriesDe(r).map(s => s.reps)), 'Peso (kg)': juntar(seriesDe(r).map(s => s.peso)),
         'Volumen (kg)': volumen(r), '1RM estimado (kg)': Math.round(e1rm(r) * 10) / 10,
         'Cambio vs. anterior (%)': p == null ? '' : Math.round(p * 10) / 10, Estado: estado(p).texto,
       };
@@ -984,7 +1077,7 @@ async function descargarExcel() {
       const tnd = tendencia(ej);
       return {
         Ejercicio: ej, Sesiones: l.length, 'Última fecha': u?.fecha ?? '', 'Último peso (kg)': u?.peso ?? '',
-        'Últimas series × reps': u ? `${u.series} × ${u.reps}` : '',
+        'Últimas series': u ? textoSeries(u) : '',
         'Tendencia 4 semanas (%)': tnd == null ? '' : Math.round(tnd * 10) / 10,
         'Próxima vez': u ? sugerencia(u, l) : '',
       };
@@ -1062,7 +1155,13 @@ function generarDemo() {
         s.nuevo = false;
         let reps = s.reps;
         if ((malas[ej] || []).includes(w)) reps = Math.max(5, reps - 2 - Math.floor(rnd() * 2));
-        out.push({ fecha, dia: d.id, ejercicio: ej, series: rnd() < 0.15 ? 4 : 3, reps, peso: s.peso });
+        // Con el cansancio, las últimas series suelen salir con 1–2 reps menos.
+        let r = reps;
+        const porSerie = Array.from({ length: rnd() < 0.15 ? 4 : 3 }, (_, k) => {
+          if (k > 0 && rnd() < 0.45) r = Math.max(4, r - 1);
+          return { reps: r, peso: s.peso };
+        });
+        out.push({ fecha, dia: d.id, ejercicio: ej, ...resumir(porSerie), porSerie });
       }
     }
   }
@@ -1094,11 +1193,13 @@ function conectarEventos() {
   $('#semHoy').onclick = () => { if (!confirmarSalida()) return; irAFecha(new Date()); render(); };
   $('#ejercicios').addEventListener('input', alEscribir);
   $('#ejercicios').addEventListener('click', e => {
-    const b = e.target.closest('.btn-repetir');
-    if (!b) return;
-    const card = b.closest('.ej');
-    $$('input', card).forEach(i => { if (!i.value) i.value = i.placeholder; });
-    alEscribir({ target: b });
+    const card = e.target.closest('.ej');
+    if (!card) return;
+    if (e.target.closest('.btn-agregar-serie')) agregarSerie(card);
+    else if (e.target.closest('.btn-quitar-serie')) quitarSerie(card, e.target.closest('.serie'));
+    else if (e.target.closest('.btn-repetir')) copiarAnterior(card);
+    else return;
+    alEscribir({ target: card });
   });
   $('#btnGuardar').onclick = guardarDia;
   const elegir = e => { const b = e.target.closest('[data-ej]'); if (b) seleccionarEjercicio(b.dataset.ej, true); };

@@ -8,13 +8,15 @@
  *   3. Autoriza el acceso con tu cuenta y copia la "URL de la aplicación web" (termina en /exec).
  *
  * Hojas que crea:
- *   Registro → fecha, dia, ejercicio, series, repeticiones, peso_kg  (una fila por ejercicio y día)
+ *   Registro → fecha, dia, ejercicio, series, repeticiones, peso_kg, detalle_series  (una fila por ejercicio y día;
+ *              detalle_series = reps x peso de cada serie, p. ej. "10x40;9x40;8x35")
  *   Ajustes  → la rutina (la cambia la página desde ⚙ Ajustes → Rutina)
  */
 
 const HOJA_REGISTRO = 'Registro';
 const HOJA_AJUSTES = 'Ajustes';
-const CABECERA = ['fecha', 'dia', 'ejercicio', 'series', 'repeticiones', 'peso_kg'];
+const CABECERA = ['fecha', 'dia', 'ejercicio', 'series', 'repeticiones', 'peso_kg', 'detalle_series'];
+const COLS = CABECERA.length;
 
 // Leer todo (la página lo pide al abrirse)
 function doGet() {
@@ -54,6 +56,11 @@ function hoja(nombre, cabecera) {
       h.getRange('A:C').setNumberFormat('@'); // fecha, día y ejercicio como texto
     }
   }
+  // Hojas creadas antes de guardar cada serie: les falta la columna detalle_series.
+  if (cabecera && h.getRange(1, cabecera.length).getValue() === '') {
+    h.getRange(1, cabecera.length).setValue(cabecera[cabecera.length - 1]).setFontWeight('bold');
+    h.getRange(1, cabecera.length, h.getMaxRows(), 1).setNumberFormat('@');
+  }
   return h;
 }
 
@@ -66,7 +73,7 @@ function leerRegistros() {
   const h = hoja(HOJA_REGISTRO, CABECERA);
   const n = h.getLastRow();
   if (n < 2) return [];
-  return h.getRange(2, 1, n - 1, 6).getValues()
+  return h.getRange(2, 1, n - 1, COLS).getValues()
     .filter(f => f[0] !== '' && f[2] !== '')
     .map(f => ({
       fecha: fechaTexto(f[0]),
@@ -75,6 +82,7 @@ function leerRegistros() {
       series: Number(f[3]),
       reps: Number(f[4]),
       peso: Number(f[5]),
+      porSerie: String(f[6] || ''),
     }));
 }
 
@@ -91,16 +99,26 @@ function aplicarCambios(poner, quitar) {
       series: Number(r.series) || 0,
       reps: Number(r.reps) || 0,
       peso: Number(r.peso) || 0,
+      porSerie: textoPorSerie(r.porSerie),
     };
     mapa.set(limpio.fecha + '|' + limpio.ejercicio, limpio);
   });
   const filas = Array.from(mapa.values())
     .sort((a, b) => a.fecha.localeCompare(b.fecha) || a.ejercicio.localeCompare(b.ejercicio))
-    .map(r => [r.fecha, r.dia, r.ejercicio, r.series, r.reps, r.peso]);
+    .map(r => [r.fecha, r.dia, r.ejercicio, r.series, r.reps, r.peso, r.porSerie]);
   const h = hoja(HOJA_REGISTRO, CABECERA);
   const n = h.getLastRow();
-  if (n > 1) h.getRange(2, 1, n - 1, 6).clearContent();
-  if (filas.length) h.getRange(2, 1, filas.length, 6).setValues(filas);
+  if (n > 1) h.getRange(2, 1, n - 1, COLS).clearContent();
+  if (filas.length) h.getRange(2, 1, filas.length, COLS).setValues(filas);
+}
+
+// [{reps: 10, peso: 40}, …] → "10x40;9x40" (si ya viene como texto, se deja igual)
+function textoPorSerie(v) {
+  if (Array.isArray(v)) {
+    return v.filter(s => s && Number(s.reps) > 0 && Number(s.peso) >= 0)
+      .map(s => Number(s.reps) + 'x' + Number(s.peso)).join(';').slice(0, 500);
+  }
+  return String(v || '').slice(0, 500);
 }
 
 function leerPlan() {
